@@ -44,6 +44,13 @@ from pathlib import Path
 REPO = Path(os.environ.get("BOWEN_REPO") or Path(__file__).resolve().parent)
 sys.path.insert(0, str(REPO))
 
+# The email bot runs this under a gateway whose terminal inherits Hermes's own
+# Python site-packages via PYTHONPATH (a differently-versioned venv). Those shadow
+# this interpreter's pydantic/pydantic_core and make `import anthropic` die with
+# "cannot import name ArgsKwargs from pydantic_core._pydantic_core". Strip them so
+# imports resolve to this interpreter's own packages regardless of the caller's env.
+sys.path[:] = [p for p in sys.path if ".hermes/installs" not in p]
+
 from dotenv import load_dotenv  # noqa: E402
 load_dotenv(REPO / ".env")
 
