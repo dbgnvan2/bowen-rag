@@ -80,6 +80,23 @@ CLAUDE_THINKING = {"thinking": {"type": "adaptive"},
 CLAUDE_STREAM_MAX_TOKENS = 64000
 OPENAI_MAX_TOKENS = 32000   # max_completion_tokens; includes reasoning tokens
 
+
+def estimate_tokens(text: str) -> int:
+    """Rough token count: about 4 characters per token for English text."""
+    return (len(text or "") + 3) // 4
+
+
+def llm_status_text(provider: str, model: str, tokens: int) -> str:
+    """Header line: provider/model, how it thinks, and tokens used this session."""
+    thinking = {
+        "claude":   f"adaptive, effort {THINKING_EFFORT}",
+        "openai":   f"reasoning effort {THINKING_EFFORT}",
+        "deepseek": "built into the model",
+        "ollama":   "model default",
+    }.get(provider, "unknown")
+    return (f"{provider} · {model}  ·  thinking: {thinking}  ·  "
+            f"~{tokens:,} tokens used this session (estimate, excludes thinking)")
+
 OLLAMA_MODELS = [
     "qwen3.5:latest",
     "qwen3.5:4b",
@@ -893,6 +910,8 @@ class App:
         self._exact_match   = tk.StringVar(value="word")    # Exact phrase mode (spec E9)
         self._exact_case    = tk.BooleanVar(value=False)
         self.index_stats = tk.StringVar(value="Loading index…")
+        self.llm_info    = tk.StringVar()
+        self._tokens_used = 0   # estimated, this session; updated on the Tk thread only
         self._status     = tk.StringVar(value="Initializing…")
 
         root.title("Bowen Theory RAG  ·  Search & Analysis")
@@ -1032,6 +1051,26 @@ class App:
                   style="Sub.TLabel").grid(row=1, column=0, sticky="w", padx=16)
         ttk.Label(hdr, textvariable=self.index_stats,
                   style="Stat.TLabel").grid(row=0, column=1, sticky="e", padx=16)
+        ttk.Label(hdr, textvariable=self.llm_info,
+                  style="Sub.TLabel").grid(row=1, column=1, sticky="e", padx=16)
+        for var in (self.provider, self.claude_mdl, self.openai_mdl,
+                    self.deepseek_mdl, self.ollama_mdl):
+            var.trace_add("write", lambda *_: self._refresh_llm_info())
+        self._refresh_llm_info()
+
+    def _current_model(self) -> str:
+        return {"claude": self.claude_mdl, "openai": self.openai_mdl,
+                "deepseek": self.deepseek_mdl}.get(self.provider.get(),
+                                                   self.ollama_mdl).get()
+
+    def _refresh_llm_info(self):
+        self.llm_info.set(llm_status_text(self.provider.get(), self._current_model(),
+                                          self._tokens_used))
+
+    def _add_tokens(self, n: int):
+        """Called on the Tk thread (via root.after) after each LLM call."""
+        self._tokens_used += n
+        self._refresh_llm_info()
 
     # ── Notebook ────────────────────────────────────────────────────────────────
 
@@ -1104,10 +1143,19 @@ class App:
             "they appear everywhere. Use this for specific terms, names, or "
             "phrases not well captured by TF-IDF. One result per document.\n\n"
             "• Both — merges Semantic and Keyword results.\n\n"
-            "• Hybrid (BM25 + Embedding) — best of both worlds: BM25 finds exact "
-            "terms with length-normalized scoring; embedding finds conceptual matches "
-            "regardless of wording. Reciprocal Rank Fusion merges both lists. "
-            "Requires embeddings to be built.\n\n"
+            "• Embedding — compares meaning, not words. Each passage and your query "
+            "are turned into a vector by a small language model (all-MiniLM-L6-v2), "
+            "so 'emotional cutoff' can find a passage about distancing from parents "
+            "even if it never uses the word 'cutoff'. Semantic (TF-IDF) is different: "
+            "it only matches the words you typed, weighted by how rare they are in the "
+            "corpus, so it misses passages that say the same thing in other words but "
+            "is precise on Bowen's own terms. Requires embeddings to be built.\n\n"
+            "• Hybrid (BM25 + Embedding) — runs two searches and merges them: BM25 "
+            "(a word-matching search like Semantic, with scores adjusted for passage "
+            "length) finds the exact terms; Embedding finds passages with the same "
+            "meaning in other words. Reciprocal Rank Fusion combines the two ranked "
+            "lists, so a passage that both rank high comes first. Usually the best "
+            "overall. Requires embeddings to be built.\n\n"
             "• Exact phrase — every passage in the corpus that contains the phrase, with "
             "corpus-wide counts and the list of documents (shown in the Preview pane). Not "
             "ranked by relevance or authority: most occurrences first. Match: word = whole "
@@ -1886,6 +1934,8 @@ class App:
                     r = self.llm.call_ollama(
                         "Reply with exactly: OK",
                         self.ollama_url.get(), self.ollama_mdl.get(), sys_p)
+                self.root.after(0, self._add_tokens,
+                                estimate_tokens(sys_p + "Reply with exactly: OK" + (r or "")))
                 if not (r or "").strip():
                     raise RuntimeError("connected, but the model returned no text (its token budget went to thinking). Try again or ask a shorter question.")
                 self.root.after(0, self._test_lbl.config,
@@ -2279,6 +2329,8 @@ Use Markdown headings (##, ###), bullet lists where appropriate, and **bold** fo
                     result = self.llm.call_ollama(
                         prompt, self.ollama_url.get(),
                         self.ollama_mdl.get(), sys_p, _on_token)
+                self.root.after(0, self._add_tokens,
+                                estimate_tokens(sys_p + prompt + (result or "")))
                 # Empty body but the call succeeded: fail loud instead of showing only refs.
                 if not (result or "").strip():
                     self.root.after(0, self._replace_rpt,
@@ -2815,6 +2867,9 @@ Use Markdown headings (##, ###), bullet lists where appropriate, and **bold** fo
                     result = self.llm.call_ollama_chat(
                         messages_to_send, self.ollama_url.get(),
                         self.ollama_mdl.get(), sys_p, _on_token)
+                self.root.after(0, self._add_tokens, estimate_tokens(
+                    sys_p + "".join(str(m.get("content", "")) for m in messages_to_send)
+                    + (result or "")))
 
                 if not (result or "").strip():
                     # Do not store an empty assistant turn: the next API call rejects it.
