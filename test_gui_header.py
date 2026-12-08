@@ -48,3 +48,20 @@ class TestHeaderWiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestModeHelp(unittest.TestCase):
+    """Search, Report and Chat share one mode help text in each app."""
+
+    def test_both_apps_use_shared_help_on_three_pages(self):
+        from pathlib import Path
+        here = Path(__file__).parent
+        for name in ("bowen_rag_gui.py", "streamlit_app.py"):
+            src = (here / name).read_text()
+            uses = src.count("RETRIEVAL_MODE_HELP") - 1   # minus the definition
+            self.assertEqual(uses, 3, name)
+
+    def test_help_explains_embedding_and_hybrid(self):
+        self.assertIn("Embedding", gui.RETRIEVAL_MODE_HELP)
+        self.assertIn("Hybrid", gui.RETRIEVAL_MODE_HELP)
+        self.assertNotIn("Exact phrase", gui.RETRIEVAL_MODE_HELP)

@@ -81,6 +81,37 @@ CLAUDE_STREAM_MAX_TOKENS = 64000
 OPENAI_MAX_TOKENS = 32000   # max_completion_tokens; includes reasoning tokens
 
 
+# Retrieval modes shared by Search, Report and Chat (Search adds Exact phrase).
+RETRIEVAL_MODE_HELP = (
+    "• Top Docs (recommended) — scores and ranks entire documents by "
+    "aggregating their best matching passages. Primary sources (FTCP book "
+    "chapters, Bowen tapes, Kerr and Papero) are boosted. One result per document. "
+    "Best for 'what documents cover X' queries.\n\n"
+    "• Semantic (TF-IDF) — finds passages that are conceptually similar "
+    "to your query using word-frequency analysis. Good for broad concepts. "
+    "Multiple passages from the same document can appear.\n\n"
+    "• Keyword — searches for the exact words in your query (plus simple "
+    "variants: singular/plural, -ing, -ed). Common English words and "
+    "corpus-wide words like 'bowen', 'family', 'theory' are ignored as "
+    "they appear everywhere. Use this for specific terms, names, or "
+    "phrases not well captured by TF-IDF. One result per document.\n\n"
+    "• Both — merges Semantic and Keyword results.\n\n"
+    "• Embedding — compares meaning, not words. Each passage and your query "
+    "are turned into a vector by a small language model (all-MiniLM-L6-v2), "
+    "so 'emotional cutoff' can find a passage about distancing from parents "
+    "even if it never uses the word 'cutoff'. Semantic (TF-IDF) is different: "
+    "it only matches the words you typed, weighted by how rare they are in the "
+    "corpus, so it misses passages that say the same thing in other words but "
+    "is precise on Bowen's own terms. Requires embeddings to be built.\n\n"
+    "• Hybrid (BM25 + Embedding) — runs two searches and merges them: BM25 "
+    "(a word-matching search like Semantic, with scores adjusted for passage "
+    "length) finds the exact terms; Embedding finds passages with the same "
+    "meaning in other words. Reciprocal Rank Fusion combines the two ranked "
+    "lists, so a passage that both rank high comes first. Usually the best "
+    "overall. Requires embeddings to be built."
+)
+
+
 def estimate_tokens(text: str) -> int:
     """Rough token count: about 4 characters per token for English text."""
     return (len(text or "") + 3) // 4
@@ -1130,32 +1161,7 @@ class App:
         ttk.Label(mode_row, text="Mode:").pack(side="left")
         help_btn(mode_row,
             "Search modes:\n\n"
-            "• Top Docs (recommended) — scores and ranks entire documents by "
-            "aggregating their best matching passages. Primary sources (FTCP book "
-            "chapters, Bowen tapes, Kerr and Papero) are boosted. One result per document. "
-            "Best for 'what documents cover X' queries.\n\n"
-            "• Semantic (TF-IDF) — finds passages that are conceptually similar "
-            "to your query using word-frequency analysis. Good for broad concepts. "
-            "Multiple passages from the same document can appear.\n\n"
-            "• Keyword — searches for the exact words in your query (plus simple "
-            "variants: singular/plural, -ing, -ed). Common English words and "
-            "corpus-wide words like 'bowen', 'family', 'theory' are ignored as "
-            "they appear everywhere. Use this for specific terms, names, or "
-            "phrases not well captured by TF-IDF. One result per document.\n\n"
-            "• Both — merges Semantic and Keyword results.\n\n"
-            "• Embedding — compares meaning, not words. Each passage and your query "
-            "are turned into a vector by a small language model (all-MiniLM-L6-v2), "
-            "so 'emotional cutoff' can find a passage about distancing from parents "
-            "even if it never uses the word 'cutoff'. Semantic (TF-IDF) is different: "
-            "it only matches the words you typed, weighted by how rare they are in the "
-            "corpus, so it misses passages that say the same thing in other words but "
-            "is precise on Bowen's own terms. Requires embeddings to be built.\n\n"
-            "• Hybrid (BM25 + Embedding) — runs two searches and merges them: BM25 "
-            "(a word-matching search like Semantic, with scores adjusted for passage "
-            "length) finds the exact terms; Embedding finds passages with the same "
-            "meaning in other words. Reciprocal Rank Fusion combines the two ranked "
-            "lists, so a passage that both rank high comes first. Usually the best "
-            "overall. Requires embeddings to be built.\n\n"
+            + RETRIEVAL_MODE_HELP + "\n\n"
             "• Exact phrase — every passage in the corpus that contains the phrase, with "
             "corpus-wide counts and the list of documents (shown in the Preview pane). Not "
             "ranked by relevance or authority: most occurrences first. Match: word = whole "
@@ -2005,14 +2011,7 @@ class App:
                      values=_rpt_modes,
                      width=22).pack(side="left", padx=(4, 0))
         help_btn(r2,
-            "How documents are retrieved and ranked:\n\n"
-            "• top-docs (recommended) — fetches 300 chunks, scores each document by "
-            "aggregating its best chunks, then picks the top N documents. "
-            "Bowen, Kerr and Papero are boosted. Best for most queries.\n\n"
-            "• semantic — TF-IDF cosine similarity. Good for conceptual queries.\n\n"
-            "• keyword — counts exact word matches. Good for proper names or "
-            "specific terms not captured by TF-IDF.\n\n"
-            "• both — merges semantic and keyword results.",
+            "How documents are retrieved and ranked:\n\n" + RETRIEVAL_MODE_HELP,
             self._bg).pack(side="left", padx=2)
         boost_r2 = ttk.Frame(r2, style='TFrame')
         boost_r2.pack(side="left", padx=(16, 0))
@@ -2667,6 +2666,8 @@ Use Markdown headings (##, ###), bullet lists where appropriate, and **bold** fo
             _chat_modes.insert(1, "hybrid")
         ttk.Combobox(ctrl, textvariable=self._chat_mode,
                      values=_chat_modes, width=16).pack(side="left", padx=4)
+        help_btn(ctrl, "How source passages are retrieved:\n\n" + RETRIEVAL_MODE_HELP,
+                 self._bg).pack(side="left", padx=(0, 4))
         ttk.Label(ctrl, text="  Chunks:").pack(side="left")
         self._chat_k = tk.IntVar(value=12)
         ttk.Spinbox(ctrl, from_=3, to=50, textvariable=self._chat_k,

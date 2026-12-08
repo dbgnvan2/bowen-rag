@@ -1195,6 +1195,22 @@ def _result_card(result: dict, checkbox_key: str):
 
 EXACT_SEARCH_MODE = ("Exact phrase (every passage)", "exact")   # spec E9
 
+# Retrieval modes shared by Search, Report and Chat (Search adds Exact phrase).
+RETRIEVAL_MODE_HELP = (
+    "**Top Docs** — aggregates per document; best for most queries.\n\n"
+    "**Semantic** — TF-IDF cosine similarity; fast, exact-vocabulary.\n\n"
+    "**Keyword** — exact word matching with stemming; good for names.\n\n"
+    "**Both** — merges semantic + keyword.\n\n"
+    "**Embedding** — compares meaning, not words: a small language model "
+    "(all-MiniLM-L6-v2) turns each passage and your query into a vector, so it "
+    "finds passages that say the same thing in other words. **Semantic** differs: "
+    "it matches only the words you typed, weighted by how rare they are, so it is "
+    "precise on Bowen's own terms but misses paraphrases.\n\n"
+    "**Hybrid** — runs BM25 (word matching, adjusted for passage length) and "
+    "Embedding (meaning), then merges the two ranked lists with Reciprocal Rank "
+    "Fusion, so passages both rank high come first; usually best overall."
+)
+
 
 def _exact_presence_panel(info: dict, shown: int) -> None:
     """Corpus counts and the per-document list for an Exact phrase search.
@@ -1262,18 +1278,7 @@ def page_search(idx: IndexManager):
             format_func=lambda i: mode_labels[i],
             index=default_idx,
             help=(
-                "**Top Docs** — aggregates per document; best for most queries.\n\n"
-                "**Semantic** — TF-IDF cosine similarity; fast, exact-vocabulary.\n\n"
-                "**Keyword** — exact word matching with stemming; good for names.\n\n"
-                "**Both** — merges semantic + keyword.\n\n"
-                "**Embedding** — compares meaning, not words: a small language model "
-                "(all-MiniLM-L6-v2) turns each passage and your query into a vector, so it "
-                "finds passages that say the same thing in other words. **Semantic** differs: "
-                "it matches only the words you typed, weighted by how rare they are, so it is "
-                "precise on Bowen's own terms but misses paraphrases.\n\n"
-                "**Hybrid** — runs BM25 (word matching, adjusted for passage length) and "
-                "Embedding (meaning), then merges the two ranked lists with Reciprocal Rank "
-                "Fusion, so passages both rank high come first; usually best overall.\n\n"
+                RETRIEVAL_MODE_HELP + "\n\n"
                 "**Exact phrase** — every passage in the corpus that contains the phrase, "
                 "with corpus-wide counts and a list of the documents. Not ranked by relevance "
                 "or authority: passages with the most occurrences come first."
@@ -1504,7 +1509,8 @@ def page_chat(idx: IndexManager):
 
     with cc1:
         chat_mode = st.selectbox("Mode", chat_mode_opts, index=chat_default_idx,
-                                 key="chat_mode_sel")
+                                 key="chat_mode_sel",
+                                 help="How source passages are retrieved.\n\n" + RETRIEVAL_MODE_HELP)
     with cc2:
         chat_k = st.number_input("Chunks", min_value=3, max_value=100, value=12,
                                  key="chat_k_inp")
@@ -1701,12 +1707,7 @@ def page_report(idx: IndexManager):
         rpt_default_idx = rpt_mode_values.index(default_mode) if default_mode in rpt_mode_values else 0
         rpt_mode = st.selectbox(
             "Mode", rpt_mode_opts, index=rpt_default_idx,
-            help=(
-                "Search method used to retrieve source chunks.\n\n"
-                "**Hybrid** — best overall coverage.\n\n"
-                "**Top Docs** — fast; good for well-indexed topics.\n\n"
-                "**Keyword** — good for names and specific terms."
-            ),
+            help="Search method used to retrieve source chunks.\n\n" + RETRIEVAL_MODE_HELP,
         )
         st.session_state.rpt_mode = rpt_mode.split(" ")[0]
     with rc3:
