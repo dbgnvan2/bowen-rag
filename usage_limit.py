@@ -29,9 +29,10 @@ _MIN_ESTIMATED_OUTPUT = 16_000
 class Reservation:
     """Tokens set aside for an in-flight call; released exactly once by `finish`."""
 
-    def __init__(self, uid: str, amount: int):
+    def __init__(self, uid: str, amount: int, max_output: int = _MIN_ESTIMATED_OUTPUT):
         self.uid = uid
         self.amount = amount
+        self.max_output = max_output   # output floor for an estimated (no-usage) record
         self.done = False
 
 
@@ -215,7 +216,7 @@ class UsageLimiter:
             raise err
 
     def begin(self, uid: str, input_chars: int, min_budget: int = 1,
-              weight: float = 1.0) -> Reservation:
+              weight: float = 1.0, max_output: int = _MIN_ESTIMATED_OUTPUT) -> Reservation:
         """Purpose: refuse a call that cannot fit in the remaining budget, and otherwise
         reserve its estimated cost in the same step, so neither an oversized call nor
         several concurrent calls can pass the check and then overspend.
@@ -223,13 +224,15 @@ class UsageLimiter:
         Tests: test_usage_limit.py::test_u4_concurrent_calls_cannot_all_pass,
                test_u9_*
 
-        The estimate is (input estimate + 16,000 output floor) x weight. A call is
+        The estimate is (input estimate + max_output) x weight, where max_output is the
+        call's output token limit (thinking included; default 16,000). A call is
         admitted only if the visitor AND the global budget both cover it (and at least
         `min_budget`); the reservation is that full amount.
         """
         if not valid_uid(uid):
             raise UsageLimitError("Could not identify your browser session; reload the page.")
-        est = math.ceil((estimate_tokens(input_chars) + _MIN_ESTIMATED_OUTPUT) * weight)
+        max_output = max(_MIN_ESTIMATED_OUTPUT, int(max_output))
+        est = math.ceil((estimate_tokens(input_chars) + max_output) * weight)
         need = max(1, min_budget, est)
         with self._lock:
             self._roll()
@@ -242,7 +245,7 @@ class UsageLimiter:
                 raise err
             self._pending_user[uid] = self._pending_user.get(uid, 0) + need
             self._pending_global += need
-            return Reservation(uid, need)
+            return Reservation(uid, need, max_output)
 
     def finish(self, res: Reservation, tokens: int):
         """Release the reservation and record the actual tokens. Safe to call twice."""
@@ -297,6 +300,6 @@ class UsageLimiter:
         finally:
             if total is None:
                 total = (estimate_tokens(input_chars)
-                         + max(estimate_tokens(yielded), _MIN_ESTIMATED_OUTPUT))
+                         + max(estimate_tokens(yielded), res.max_output))
                 log.warning("Recorded estimated usage of %d tokens.", total)
             self.finish(res, math.ceil(total * weight))

@@ -57,24 +57,28 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 
 CLAUDE_MODELS = [
-    # Current
-    "claude-opus-4-7",
-    "claude-sonnet-4-6",
-    "claude-haiku-4-5",
-    # Legacy
-    "claude-opus-4-6",
-    "claude-opus-4-5",
-    "claude-sonnet-4-5",
-    "claude-opus-4-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
 ]
 
 OPENAI_MODELS = [
-    "gpt-4o",
-    "gpt-4o-mini",
-    "gpt-4-turbo",
-    "o1",
-    "o1-mini",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6-luna",
 ]
+
+# Thinking depth for Claude and OpenAI models (low / medium / high / xhigh / max).
+# Config, not code: set THINKING_EFFORT in .env or on Railway to change it.
+THINKING_EFFORT = os.environ.get("THINKING_EFFORT", "high")
+# Claude 5.x models only accept adaptive thinking; effort sets how deep it goes.
+CLAUDE_THINKING = {"thinking": {"type": "adaptive"},
+                   "output_config": {"effort": THINKING_EFFORT}}
+# Thinking counts against max_tokens, so streamed calls get room for thinking plus a
+# full report. Non-streamed calls stay at 16000: the SDK refuses larger non-streamed calls.
+CLAUDE_STREAM_MAX_TOKENS = 64000
+OPENAI_MAX_TOKENS = 32000   # max_completion_tokens; includes reasoning tokens
 
 OLLAMA_MODELS = [
     "qwen3.5:latest",
@@ -620,7 +624,8 @@ class LLMClient:
         if on_chunk:
             buf = []
             with client.messages.stream(
-                model=model, max_tokens=16000, system=system, messages=msgs
+                model=model, max_tokens=CLAUDE_STREAM_MAX_TOKENS, system=system,
+                messages=msgs, **CLAUDE_THINKING
             ) as stream:
                 for token in stream.text_stream:
                     buf.append(token)
@@ -628,8 +633,10 @@ class LLMClient:
             return "".join(buf)
 
         r = client.messages.create(
-            model=model, max_tokens=16000, system=system, messages=msgs)
-        return r.content[0].text
+            model=model, max_tokens=16000, system=system, messages=msgs,
+            **CLAUDE_THINKING)
+        # With thinking on, the first block is a thinking block: return the text blocks.
+        return "".join(b.text for b in r.content if b.type == "text")
 
     @staticmethod
     def call_ollama(prompt: str, url: str, model: str,
@@ -674,7 +681,8 @@ class LLMClient:
         if on_chunk:
             buf = []
             with client.chat.completions.create(
-                model=model, max_tokens=16000, messages=msgs, stream=True
+                model=model, max_completion_tokens=OPENAI_MAX_TOKENS, messages=msgs,
+                reasoning_effort=THINKING_EFFORT, stream=True
             ) as stream:
                 for chunk in stream:
                     token = chunk.choices[0].delta.content or ""
@@ -684,7 +692,8 @@ class LLMClient:
             return "".join(buf)
 
         r = client.chat.completions.create(
-            model=model, max_tokens=16000, messages=msgs)
+            model=model, max_completion_tokens=OPENAI_MAX_TOKENS, messages=msgs,
+            reasoning_effort=THINKING_EFFORT)
         return r.choices[0].message.content
 
     @staticmethod
@@ -698,15 +707,17 @@ class LLMClient:
         if on_chunk:
             buf = []
             with client.messages.stream(
-                model=model, max_tokens=16000, system=system, messages=messages
+                model=model, max_tokens=CLAUDE_STREAM_MAX_TOKENS, system=system,
+                messages=messages, **CLAUDE_THINKING
             ) as stream:
                 for token in stream.text_stream:
                     buf.append(token)
                     on_chunk(token)
             return "".join(buf)
         r = client.messages.create(
-            model=model, max_tokens=16000, system=system, messages=messages)
-        return r.content[0].text
+            model=model, max_tokens=16000, system=system, messages=messages,
+            **CLAUDE_THINKING)
+        return "".join(b.text for b in r.content if b.type == "text")
 
     @staticmethod
     def call_openai_chat(messages: list, api_key: str, model: str,
@@ -720,7 +731,8 @@ class LLMClient:
         if on_chunk:
             buf = []
             with client.chat.completions.create(
-                model=model, max_tokens=16000, messages=full, stream=True
+                model=model, max_completion_tokens=OPENAI_MAX_TOKENS, messages=full,
+                reasoning_effort=THINKING_EFFORT, stream=True
             ) as stream:
                 for chunk in stream:
                     t = chunk.choices[0].delta.content or ""
@@ -728,7 +740,8 @@ class LLMClient:
                         buf.append(t)
                         on_chunk(t)
             return "".join(buf)
-        r = client.chat.completions.create(model=model, max_tokens=16000, messages=full)
+        r = client.chat.completions.create(model=model, max_completion_tokens=OPENAI_MAX_TOKENS,
+                                           messages=full, reasoning_effort=THINKING_EFFORT)
         return r.choices[0].message.content
 
     @staticmethod
@@ -836,9 +849,9 @@ class App:
         # Settings
         self.provider      = tk.StringVar(value="openai")
         self.claude_key    = tk.StringVar()
-        self.claude_mdl    = tk.StringVar(value="claude-opus-4-7")
+        self.claude_mdl    = tk.StringVar(value=CLAUDE_MODELS[0])
         self.openai_key    = tk.StringVar()
-        self.openai_mdl    = tk.StringVar(value="gpt-4o")
+        self.openai_mdl    = tk.StringVar(value=OPENAI_MODELS[0])
         self.ollama_url    = tk.StringVar(value="http://localhost:11434")
         self.ollama_mdl    = tk.StringVar(value="qwen3.5:latest")
         self.deepseek_key  = tk.StringVar()
@@ -1712,7 +1725,7 @@ class App:
         pf = ttk.LabelFrame(f, text="Provider", padding=12)
         pf.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
 
-        ttk.Radiobutton(pf, text="OpenAI  (GPT-4o / o1)",
+        ttk.Radiobutton(pf, text="OpenAI  (GPT-6)",
                         variable=self.provider, value="openai",
                         command=self._toggle_provider).pack(anchor="w", pady=2)
         ttk.Radiobutton(pf, text="Claude  (Anthropic API)",
@@ -1873,6 +1886,8 @@ class App:
                     r = self.llm.call_ollama(
                         "Reply with exactly: OK",
                         self.ollama_url.get(), self.ollama_mdl.get(), sys_p)
+                if not (r or "").strip():
+                    raise RuntimeError("connected, but the model returned no text (its token budget went to thinking). Try again or ask a shorter question.")
                 self.root.after(0, self._test_lbl.config,
                                 {"text": f"✓  {r[:80]}", "foreground": "green"})
             except Exception as e:
@@ -2801,6 +2816,9 @@ Use Markdown headings (##, ###), bullet lists where appropriate, and **bold** fo
                         messages_to_send, self.ollama_url.get(),
                         self.ollama_mdl.get(), sys_p, _on_token)
 
+                if not (result or "").strip():
+                    # Do not store an empty assistant turn: the next API call rejects it.
+                    raise RuntimeError("the model returned no text (its token budget went to thinking). Try again or ask a shorter question.")
                 # Store only bare question + answer — no chunks in history
                 self._chat_history.append({"role": "user",      "content": msg})
                 self._chat_history.append({"role": "assistant", "content": result})

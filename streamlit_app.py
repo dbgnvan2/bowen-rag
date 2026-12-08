@@ -233,11 +233,20 @@ _CHAT_MODE_OPENINGS = {
     ),
 }
 
-CLAUDE_MODELS = [
-    "claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5",
-    "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-5",
-]
-OPENAI_MODELS    = ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "o1", "o1-mini"]
+CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                 "claude-fable-5-2"]
+OPENAI_MODELS = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]
+# Thinking depth for Claude and OpenAI models (low / medium / high / xhigh / max).
+# Config, not code: set THINKING_EFFORT in .env or on Railway to change it.
+THINKING_EFFORT = os.environ.get("THINKING_EFFORT", "high")
+# Claude 5.x models only accept adaptive thinking; effort sets how deep it goes.
+CLAUDE_THINKING = {"thinking": {"type": "adaptive"},
+                   "output_config": {"effort": THINKING_EFFORT}}
+# Thinking counts against max_tokens, so streamed calls get room for thinking plus a
+# full report. Non-streamed calls stay at 16000: the SDK refuses larger non-streamed calls.
+CLAUDE_STREAM_MAX_TOKENS = 64000
+OPENAI_MAX_TOKENS = 32000   # max_completion_tokens; includes reasoning tokens
+DEEPSEEK_MAX_TOKENS = 32000
 DEEPSEEK_MODELS  = ["deepseek-v4-flash", "deepseek-v4-pro"]
 DEEPSEEK_BASE_URL = "https://api.deepseek.com/anthropic"
 
@@ -563,14 +572,18 @@ class IndexManager:
 # LLM streaming
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _begin_metered(ss, model: str, messages: list, system: str, min_budget: int):
+def _begin_metered(ss, model: str, messages: list, system: str, min_budget: int,
+                   max_output: int):
     """Check the daily limits and reserve this call's estimated cost (before any API call).
     Raises usage_limit.UsageLimitError when the call cannot fit in the visitor's or the
-    global budget. Returns (limiter, input_chars, weight, reservation)."""
+    global budget. `max_output` is the call's output token limit (thinking included),
+    so the reservation covers the worst case. Returns (limiter, input_chars, weight,
+    reservation)."""
     limiter = _get_limiter()
     input_chars = len(system) + sum(len(m["content"]) for m in messages)
     weight = limiter.weight(model)
-    res = limiter.begin(ss.get("usage_uid", ""), input_chars, min_budget, weight)
+    res = limiter.begin(ss.get("usage_uid", ""), input_chars, min_budget, weight,
+                        max_output)
     return limiter, input_chars, weight, res
 
 
@@ -592,13 +605,14 @@ def _llm_stream(messages: list, system: str, min_budget: int = 1):
         if not key:
             raise RuntimeError("Claude API key not set — go to Settings.")
         import anthropic
-        model = ss.get("claude_model", "claude-sonnet-4-6")
+        model = ss.get("claude_model", CLAUDE_MODELS[0])
         limiter, input_chars, weight, res = _begin_metered(ss, model, messages, system,
-                                                           min_budget)
+                                                           min_budget, CLAUDE_STREAM_MAX_TOKENS)
         try:
             client = anthropic.Anthropic(api_key=key)
             with client.messages.stream(
-                model=model, max_tokens=16000, system=system, messages=messages
+                model=model, max_tokens=CLAUDE_STREAM_MAX_TOKENS, system=system,
+                messages=messages, **CLAUDE_THINKING
             ) as s:
                 yield from limiter.meter(res, input_chars, s.text_stream,
                                          lambda: s.get_final_message().usage, weight)
@@ -610,15 +624,16 @@ def _llm_stream(messages: list, system: str, min_budget: int = 1):
         if not key:
             raise RuntimeError("OpenAI API key not set — go to Settings.")
         import openai
-        model = ss.get("openai_model", "gpt-4o")
+        model = ss.get("openai_model", OPENAI_MODELS[0])
         limiter, input_chars, weight, res = _begin_metered(ss, model, messages, system,
-                                                           min_budget)
+                                                           min_budget, OPENAI_MAX_TOKENS)
         try:
             client = openai.OpenAI(api_key=key)
             full = [{"role": "system", "content": system}] + messages
             usage: dict = {}
             with client.chat.completions.create(
-                model=model, max_tokens=16000, messages=full, stream=True,
+                model=model, max_completion_tokens=OPENAI_MAX_TOKENS, messages=full,
+                reasoning_effort=THINKING_EFFORT, stream=True,
                 stream_options={"include_usage": True}
             ) as s:
                 def _texts():
@@ -646,7 +661,7 @@ def _llm_stream(messages: list, system: str, min_budget: int = 1):
         import anthropic
         model = ss.get("deepseek_model", "deepseek-v4-flash")
         limiter, input_chars, weight, res = _begin_metered(ss, model, messages, system,
-                                                           min_budget)
+                                                           min_budget, DEEPSEEK_MAX_TOKENS)
         try:
             client = anthropic.Anthropic(api_key=key, base_url=DEEPSEEK_BASE_URL)
             with client.messages.stream(
@@ -654,7 +669,7 @@ def _llm_stream(messages: list, system: str, min_budget: int = 1):
                 # deepseek-v4-flash is a reasoning model: its thinking block counts against
                 # max_tokens. 8000 could be fully consumed by thinking on a large report,
                 # leaving no text. 32000 leaves ample room for thinking + a full report.
-                max_tokens=32000, system=system, messages=messages
+                max_tokens=DEEPSEEK_MAX_TOKENS, system=system, messages=messages
             ) as s:
                 yield from limiter.meter(res, input_chars, s.text_stream,
                                          lambda: s.get_final_message().usage, weight)
@@ -751,9 +766,9 @@ def _init_session():
         "last_report":       "",
         "provider":        os.environ.get("LLM_PROVIDER", "deepseek"),
         "claude_key":      os.environ.get("ANTHROPIC_API_KEY", ""),
-        "claude_model":    os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6"),
+        "claude_model":    os.environ.get("ANTHROPIC_MODEL", CLAUDE_MODELS[0]),
         "openai_key":      os.environ.get("OPENAI_API_KEY", ""),
-        "openai_model":    os.environ.get("OPENAI_MODEL", "gpt-4o"),
+        "openai_model":    os.environ.get("OPENAI_MODEL", OPENAI_MODELS[0]),
         "ollama_url":      os.environ.get("OLLAMA_URL", "http://localhost:11434"),
         "ollama_model":    os.environ.get("OLLAMA_MODEL", "qwen2.5:7b"),
         "deepseek_key":    os.environ.get("DEEPSEEK_API_KEY", ""),
@@ -1611,6 +1626,11 @@ def page_chat(idx: IndexManager):
             except Exception as e:
                 st.error(f"LLM error: {e}")
                 return
+            # An all-thinking reply has no text; storing it would put an empty assistant
+            # turn in history, which the next API call rejects.
+            if not isinstance(response, str) or not response.strip():
+                st.error("No answer: the model returned no text (its token budget went to thinking). Try again or ask a shorter question.")
+                return
 
             doc_names = sorted(set(c["doc_name"] for c in chunks))
             sources   = [{"doc": d,
@@ -2075,7 +2095,7 @@ def page_settings():
         _key_input("API Key", "claude_key")
         model = st.selectbox("Model", CLAUDE_MODELS,
                              index=CLAUDE_MODELS.index(
-                                 st.session_state.get("claude_model", "claude-sonnet-4-6"))
+                                 st.session_state.get("claude_model", CLAUDE_MODELS[0]))
                              if st.session_state.get("claude_model") in CLAUDE_MODELS else 0)
         st.session_state.claude_model = model
 
@@ -2084,7 +2104,7 @@ def page_settings():
         _key_input("API Key", "openai_key")
         model = st.selectbox("Model", OPENAI_MODELS,
                              index=OPENAI_MODELS.index(
-                                 st.session_state.get("openai_model", "gpt-4o"))
+                                 st.session_state.get("openai_model", OPENAI_MODELS[0]))
                              if st.session_state.get("openai_model") in OPENAI_MODELS else 0)
         st.session_state.openai_model = model
 
@@ -2122,7 +2142,10 @@ def page_settings():
                     [{"role": "user", "content": "Reply with exactly: OK"}],
                     "You are a test assistant."
                 ))
-                st.success(f"Connected — response: {result[:80]}")
+                if result.strip():
+                    st.success(f"Connected — response: {result[:80]}")
+                else:
+                    st.error("Connected, but the model returned no text (its token budget went to thinking). Try again or ask a shorter question.")
             except usage_limit.UsageLimitError as e:
                 st.warning(str(e))
             except Exception as e:
@@ -2236,8 +2259,8 @@ def main():
         st.markdown("### Bowen Theory RAG")
         _provider = st.session_state.get("provider", "claude")
         _model = {
-            "claude":   st.session_state.get("claude_model",   "claude-sonnet-4-6"),
-            "openai":   st.session_state.get("openai_model",   "gpt-4o"),
+            "claude":   st.session_state.get("claude_model",   CLAUDE_MODELS[0]),
+            "openai":   st.session_state.get("openai_model",   OPENAI_MODELS[0]),
             "deepseek": st.session_state.get("deepseek_model", "deepseek-v4-flash"),
             "ollama":   st.session_state.get("ollama_model",   "qwen2.5:7b"),
         }.get(_provider, _provider)

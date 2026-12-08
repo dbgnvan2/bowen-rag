@@ -1,8 +1,8 @@
 numpy
 scipy
 scikit-learn
-anthropic
-openai
+anthropic>=0.78   # adaptive thinking + output_config.effort
+openai>=2.0       # reasoning_effort
 requests
 sentence-transformers
 pyyaml

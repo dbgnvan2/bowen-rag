@@ -312,8 +312,9 @@ cp .env.example .env
 | `OPENAI_API_KEY` | OpenAI API key | Required for OpenAI provider |
 | `DEEPSEEK_API_KEY` | DeepSeek API key | Required for DeepSeek provider |
 | `LLM_PROVIDER` | Default provider at startup | `claude`, `openai`, `deepseek`, or `ollama` |
-| `ANTHROPIC_MODEL` | Default Claude model | e.g. `claude-sonnet-4-6` |
-| `OPENAI_MODEL` | Default OpenAI model | e.g. `gpt-4o` |
+| `ANTHROPIC_MODEL` | Default Claude model | Default: `claude-opus-5-5` |
+| `OPENAI_MODEL` | Default OpenAI model | Default: `gpt-6.2-sol` |
+| `THINKING_EFFORT` | Thinking depth for Claude and OpenAI | Default: `high` (`low`/`medium`/`high`/`xhigh`/`max`) |
 | `DEEPSEEK_MODEL` | Default DeepSeek model | Default: `deepseek-v4-flash` |
 | `OLLAMA_MODEL` | Default Ollama model | e.g. `llama3` |
 | `OLLAMA_URL` | Ollama server URL | Default: `http://localhost:11434` |
@@ -324,13 +325,19 @@ cp .env.example .env
 
 **Recommended default:** `LLM_PROVIDER=deepseek` — cheapest, good quality. Switch to `claude` or `openai` for highest-quality report generation.
 
-### Current Claude models (as of May 2026)
+### Current Claude and OpenAI models (as of December 2026)
+
+All of these run with thinking at the `THINKING_EFFORT` level (default `high`).
 
 | Model | ID | Notes |
 |---|---|---|
-| Opus 4.7 | `claude-opus-4-7` | Most capable |
-| Sonnet 4.6 | `claude-sonnet-4-6` | Fast, high quality — good default |
-| Haiku 4.5 | `claude-haiku-4-5` | Fastest, cheapest |
+| Claude Opus 5.5 | `claude-opus-5-5` | Default Claude model |
+| Claude Sonnet 5.5 | `claude-sonnet-5-5` | Faster, half the price of Opus |
+| Claude Haiku 5.5 | `claude-haiku-5-5` | Fastest, cheapest |
+| Claude Fable 5.2 | `claude-fable-5-2` | Most capable, twice the price of Opus |
+| GPT-6.2 Sol | `gpt-6.2-sol` | Default OpenAI model |
+| GPT-6.2 Astra | `gpt-6.2-astra` | Most capable OpenAI model |
+| GPT-6 Luna | `gpt-6-luna` | Cheapest OpenAI model |
 
 ---
 
@@ -431,9 +438,9 @@ Configure the LLM provider in **Settings** (web app) or **LLM Settings** (deskto
 |---|---|---|---|---|
 | **DeepSeek** | `deepseek-v4-flash` | Lowest | Good | Recommended default; uses Anthropic SDK with custom base_url |
 | **DeepSeek** | `deepseek-v4-pro` | Low | High | Better for complex synthesis |
-| **Claude** | `claude-sonnet-4-6` | Medium | Very high | Best for nuanced Bowen theory questions |
-| **Claude** | `claude-opus-4-7` | High | Highest | Use for the most demanding reports |
-| **OpenAI** | `gpt-4o` | Medium | Very high | Good alternative to Claude |
+| **Claude** | `claude-sonnet-5-5` | Medium | Very high | Best for nuanced Bowen theory questions |
+| **Claude** | `claude-opus-5-5` | High | Highest | Use for the most demanding reports |
+| **OpenAI** | `gpt-6.2-sol` | Medium | Very high | Good alternative to Claude |
 | **Ollama** | any local model | Free | Varies | Fully offline; quality depends on model |
 
 ### System prompt

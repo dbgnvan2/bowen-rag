@@ -46,8 +46,9 @@ Supported variables:
 | `OPENAI_API_KEY` | OpenAI API key |
 | `DEEPSEEK_API_KEY` | DeepSeek API key |
 | `LLM_PROVIDER` | Default provider: `claude`, `openai`, `deepseek`, or `ollama` |
-| `ANTHROPIC_MODEL` | Default Claude model (e.g. `claude-sonnet-4-6`) |
-| `OPENAI_MODEL` | Default OpenAI model |
+| `ANTHROPIC_MODEL` | Default Claude model (default `claude-opus-5-5`) |
+| `OPENAI_MODEL` | Default OpenAI model (default `gpt-6.2-sol`) |
+| `THINKING_EFFORT` | Thinking depth for Claude and OpenAI calls (default `high`); Claude gets adaptive thinking + `output_config.effort`, OpenAI gets `reasoning_effort` |
 | `DEEPSEEK_MODEL` | Default DeepSeek model (default: `deepseek-v4-flash`) |
 | `OLLAMA_MODEL` | Default Ollama model |
 | `OLLAMA_URL` | Ollama server URL (default: `http://localhost:11434`) |
@@ -82,7 +83,7 @@ The Streamlit app is deployed to Railway. Push to `main` on GitHub triggers an a
 - `APP_PASSWORD` — optional; if set, users must enter this password to access the app
 - `DAILY_TOKEN_CAP_PER_USER` (default 300000), `DAILY_TOKEN_CAP_GLOBAL` (default 2000000), `REPORT_MIN_BUDGET` (default 60000), `USAGE_DIR` — DeepSeek daily token limits, see below
 
-**Daily token limits** (`usage_limit.py`, spec `docs/spec_usage_limits.md`, tests `test_usage_limit.py` and `test_llm_stream_limits.py`): the web app has no logins, so a visitor is a `bowen_uid` browser cookie. Each visitor gets 300K tokens per UTC day and all visitors share a 2M global cap. The budget is in *weighted* tokens so it covers every provider that uses a server-side key (Claude, OpenAI, DeepSeek; Ollama is not metered): a model's real tokens are multiplied by its weight in `model_weights.yml` (deepseek-v4-flash = 1, unlisted models use `default_weight`, 10 — placeholders to set from the providers' prices, not prices; until you do, any model other than deepseek-v4-flash needs about 160K weighted tokens in reserve for even a short chat and cannot run a full report). A call is refused *before* any API request if its estimated cost ((input estimate + 16K output floor) × weight) does not fit the visitor's or the global remaining budget, or `REPORT_MIN_BUDGET` for a Report; the reservation is released and real usage recorded when the stream ends (estimated, with a logged warning, if the API gives none). Clearing cookies resets a visitor's own budget and the cookie is not signed — the global cap is the spend backstop, and a script minting fresh ids can exhaust it. Counters persist best-effort to `USAGE_DIR`; Railway's filesystem is ephemeral, so mount a volume and point `USAGE_DIR` at it, otherwise counts reset on every redeploy.
+**Daily token limits** (`usage_limit.py`, spec `docs/spec_usage_limits.md`, tests `test_usage_limit.py` and `test_llm_stream_limits.py`): the web app has no logins, so a visitor is a `bowen_uid` browser cookie. Each visitor gets 300K tokens per UTC day and all visitors share a 2M global cap. The budget is in *weighted* tokens so it covers every provider that uses a server-side key (Claude, OpenAI, DeepSeek; Ollama is not metered): a model's real tokens are multiplied by its weight in `model_weights.yml` (deepseek-v4-flash = 1, unlisted models use `default_weight`, 10 — placeholders to set from the providers' prices, not prices; until you do, a Claude call (64K output limit, thinking included) needs about 640K weighted tokens in reserve and an OpenAI or DeepSeek Pro call about 320K, so with the default 300K per-visitor cap they are all refused: raise `DAILY_TOKEN_CAP_PER_USER`/`DAILY_TOKEN_CAP_GLOBAL` or set the weights). A call is refused *before* any API request if its estimated cost ((input estimate + the call's output token limit) × weight) does not fit the visitor's or the global remaining budget, or `REPORT_MIN_BUDGET` for a Report; the reservation is released and real usage recorded when the stream ends (estimated, with a logged warning, if the API gives none). Clearing cookies resets a visitor's own budget and the cookie is not signed — the global cap is the spend backstop, and a script minting fresh ids can exhaust it. Counters persist best-effort to `USAGE_DIR`; Railway's filesystem is ephemeral, so mount a volume and point `USAGE_DIR` at it, otherwise counts reset on every redeploy.
 
 The `Procfile` tells Railway how to start the app:
 ```
@@ -348,16 +349,11 @@ Each entry in `chunk_metadata.json` has:
 | PyInstaller bundle | `~/Documents/BowenRAG/` | `sys._MEIPASS/.../references/` (read-only bundle) |
 | Streamlit / Railway | directory of `streamlit_app.py` | `rag-document-search/references/` |
 
-### Claude models (current as of May 2026)
+### Claude and OpenAI models (current as of December 2026)
 
-| Model | ID |
-|---|---|
-| Opus 4.7 (latest, most capable) | `claude-opus-4-7` |
-| Sonnet 4.6 | `claude-sonnet-4-6` |
-| Haiku 4.5 (fastest) | `claude-haiku-4-5` |
-| Opus 4.6 (legacy) | `claude-opus-4-6` |
-| Opus 4.5 (legacy) | `claude-opus-4-5` |
-| Sonnet 4.5 (legacy) | `claude-sonnet-4-5` |
+Lists are `CLAUDE_MODELS` / `OPENAI_MODELS` in both apps; the first entry is the default.
+Claude: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`. These accept only adaptive thinking (a model older than 4.6 added via `CLAUDE_EXTRA_MODELS` will fail). Thinking counts against `max_tokens`, so streamed calls use 64000; non-streamed GUI calls stay at 16000 and read only the `text` blocks.
+OpenAI: `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna`, called with `reasoning_effort` and `max_completion_tokens=32000` (reasoning tokens count against it).
 
 ### LLM system prompt
 

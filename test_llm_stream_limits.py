@@ -21,6 +21,8 @@ import usage_limit as ul
 
 UID = "c" * 32
 WEIGHTS = (10.0, {"deepseek-v4-flash": 1.0})
+# A Claude call reserves (input + 64,000) x 10 = ~640K, so the tests use a cap it fits in.
+CAP = 1_000_000
 
 
 class FakeAnthropic:
@@ -28,12 +30,14 @@ class FakeAnthropic:
     created = 0
     fail_open = False
     usage = SimpleNamespace(input_tokens=1_000, output_tokens=500)
+    last_kw: dict = {}
 
     def __init__(self, **kw):
         type(self).created += 1
         self.messages = self
 
     def stream(self, **kw):
+        type(self).last_kw = kw
         if type(self).fail_open:
             raise RuntimeError("401 bad key")
         outer = type(self)
@@ -56,12 +60,14 @@ class FakeAnthropic:
 class FakeOpenAI:
     created = 0
     with_usage = True
+    last_kw: dict = {}
 
     def __init__(self, **kw):
         type(self).created += 1
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, **kw):
+        type(self).last_kw = kw
         assert kw.get("stream_options") == {"include_usage": True}
         chunks = [
             SimpleNamespace(usage=None, choices=[SimpleNamespace(
@@ -90,15 +96,15 @@ class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.lim = ul.UsageLimiter(self._tmp.name, 300_000, 2_000_000, weights=WEIGHTS)
+        self.lim = ul.UsageLimiter(self._tmp.name, CAP, 2_000_000, weights=WEIGHTS)
         FakeAnthropic.created = 0
         FakeAnthropic.fail_open = False
         FakeOpenAI.created = 0
         FakeOpenAI.with_usage = True
         self.ss = {"provider": "deepseek", "usage_uid": UID,
                    "deepseek_key": "k", "deepseek_model": "deepseek-v4-flash",
-                   "claude_key": "k", "claude_model": "claude-sonnet-4-6",
-                   "openai_key": "k", "openai_model": "gpt-4o"}
+                   "claude_key": "k", "claude_model": "claude-opus-5-5",
+                   "openai_key": "k", "openai_model": "gpt-6.2-sol"}
         for p in (mock.patch.object(app.st, "session_state", self.ss),
                   mock.patch.object(app, "_get_limiter", lambda: self.lim),
                   mock.patch("anthropic.Anthropic", FakeAnthropic),
@@ -110,7 +116,7 @@ class Base(unittest.TestCase):
         return "".join(app._llm_stream([{"role": "user", "content": text}], system, **kw))
 
     def used(self):
-        return 300_000 - self.lim.remaining(UID)[0]
+        return CAP - self.lim.remaining(UID)[0]
 
 
 class TestMeteredProviders(Base):
@@ -129,6 +135,20 @@ class TestMeteredProviders(Base):
         self.ss["deepseek_model"] = "deepseek-v4-pro"
         self.assertEqual(self.run_stream(), "Hello world")
         self.assertEqual(self.used(), 15_000)
+
+    def test_claude_and_openai_calls_ask_for_high_thinking(self):
+        self.ss["provider"] = "claude"
+        self.run_stream()
+        kw = FakeAnthropic.last_kw
+        self.assertEqual(kw["thinking"], {"type": "adaptive"})
+        self.assertEqual(kw["output_config"], {"effort": "high"})
+        self.assertEqual(kw["max_tokens"], app.CLAUDE_STREAM_MAX_TOKENS)
+        self.ss["provider"] = "openai"
+        self.run_stream()
+        kw = FakeOpenAI.last_kw
+        self.assertEqual(kw["reasoning_effort"], "high")
+        self.assertNotIn("max_tokens", kw)   # reasoning models need max_completion_tokens
+        self.assertEqual(kw["max_completion_tokens"], app.OPENAI_MAX_TOKENS)
 
     def test_u7_openai_stream_with_usage_only_final_chunk_is_recorded(self):
         self.ss["provider"] = "openai"
@@ -155,7 +175,7 @@ class TestMeteredProviders(Base):
 
 class TestRefusalsHappenBeforeAnyApiCall(Base):
     def test_u1_visitor_at_cap_is_refused_and_no_client_is_created(self):
-        self.lim.record(UID, 300_000)
+        self.lim.record(UID, CAP)
         for provider in ("deepseek", "claude", "openai"):
             self.ss["provider"] = provider
             with self.assertRaises(ul.UsageLimitError):
@@ -163,7 +183,7 @@ class TestRefusalsHappenBeforeAnyApiCall(Base):
         self.assertEqual(FakeAnthropic.created + FakeOpenAI.created, 0)
 
     def test_u9_oversized_report_is_refused_before_the_api_call(self):
-        self.lim.record(UID, 240_000)                        # 60,000 left
+        self.lim.record(UID, CAP - 60_000)                   # 60,000 left
         with self.assertRaises(ul.UsageLimitError):
             self.run_stream(text="x" * 600_000, min_budget=60_000)   # ~200K tokens
         self.assertEqual(FakeAnthropic.created, 0)
@@ -180,6 +200,19 @@ class TestRefusalsHappenBeforeAnyApiCall(Base):
         self.ss["provider"] = "claude"
         with self.assertRaises(ul.UsageLimitError):
             self.run_stream(text=text)                       # x10: does not
+
+    def test_u9_reservation_covers_the_full_output_limit(self):
+        # Thinking counts as output, so a call reserves its whole output limit up front:
+        # at the default 300K per-visitor cap a x10 Claude call cannot be admitted.
+        res = self.lim.begin(UID, 300, weight=10.0, max_output=app.CLAUDE_STREAM_MAX_TOKENS)
+        self.assertEqual(res.amount, (ul.estimate_tokens(300) + app.CLAUDE_STREAM_MAX_TOKENS) * 10)
+        self.lim.finish(res, 0)
+        small = ul.UsageLimiter(self._tmp.name + "/s", 300_000, 2_000_000, weights=WEIGHTS)
+        with mock.patch.object(app, "_get_limiter", lambda: small):
+            self.ss["provider"] = "claude"
+            with self.assertRaises(ul.UsageLimitError):
+                self.run_stream()
+        self.assertEqual(FakeAnthropic.created, 0)
 
     def test_u4_failed_client_open_releases_the_reservation(self):
         FakeAnthropic.fail_open = True
